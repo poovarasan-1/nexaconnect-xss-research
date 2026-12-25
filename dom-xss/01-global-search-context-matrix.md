@@ -336,16 +336,10 @@ The proposed remediation has not been applied to or independently retested again
 
 ---
 
-## 08 — Evidence
-
-| Evidence | Description |
-|---|---|
-| [Evidence 01](../assets/dom-xss/01-folder-router-alert.png) | Confirmed JavaScript execution |
-| [Evidence 02](../assets/dom-xss/02-folder-router-solved.png) | Successful victim simulation and lab completion |
 
 ---
 
-## 09 — Key Takeaway
+## 08 — Key Takeaway
 
 This investigation demonstrated that XSS vulnerabilities do not always originate from unsafe server-side responses.
 
