@@ -1,196 +1,183 @@
-# STORED-04 — Stored XSS in Profile Banner URL
+# STORED-03 — Stored XSS via JSON API on Team Page Bio
 
-**HTML Attribute Breakout via Server-Rendered CSS `url()` Context**
+**Inconsistent Output Encoding: Safe on Profile Page, Unsafe on Team Page Grid**
 
 ---
 
 | Field | Details |
 |---|---|
 | Target | NexaConnect — Local Training Lab |
-| Lab ID | 15 |
-| Vulnerability | Stored Cross-Site Scripting (HTML attribute breakout) |
-| Application Route | `/people/<handle>` (tested `/people/alex.rivera`) |
-| Vulnerable Input | Stored profile `users.banner_url` |
-| Source | Profile banner image URL field |
-| Sink | Server-rendered `.profile-hero` placeholder (`style="background-image: url('...')"`) |
+| Lab ID | 10 |
+| Vulnerability | Stored DOM-Based Cross-Site Scripting (via JSON API rendering) |
+| Primary Category | Stored XSS / DOM-Based XSS |
+| Application Route | `/teams/design` (Product Design team page) |
+| Vulnerable Input | Profile "About me" / biography (`users.bio`) |
+| Source | Profile edit form → stored user record |
+| Delivery | JSON API identified from lab description and client-side JS (`/api/teams/design/members`) |
+| Sink | Client-side team member grid rendering |
 | CWE | CWE-79 |
 | Severity | High (Qualitative) |
 | Tools | Browser DevTools, manual victim login as Priya Shah |
-| Status | Confirmed |
+| Status | Confirmed (execution); exact client-side sink not conclusively identified |
 
 ## Overview
 
-NexaConnect profiles can display a custom banner image. The server validates the banner URL with `new URL()` and requires `protocol === "https:"`.
+NexaConnect user profiles include an "About me" / biography field. According to the lab scenario, the profile page (`/people/<handle>`) is server-rendered and encodes the biography correctly.
 
-The lab scenario and official walkthrough describe the profile header as initially rendered with a server-side `.profile-hero` placeholder that embeds the raw banner URL inside a `style` attribute. Because `new URL()` + protocol validation only checks URL syntax and scheme, it does not make the raw string safe for insertion into an HTML attribute.
-
-A crafted banner URL containing a double-quote breakout closes the `style` attribute and injects an `<img onerror>` element, which executes when the profile page loads.
-
-The client-side `renderBanner()` function in `profile.js` assigns the banner via `hero.style.backgroundImage` (CSSOM property) using `url.href` plus quote/backslash/newline replacement — a path that is safe against the investigated HTML attribute breakout. The XSS occurred via the server-rendered placeholder.
+The team page (`/teams/<slug>`) builds its people grid in the browser from a JSON API. Testing showed that a payload placed in the profile biography was rendered unsafely in the team member grid, allowing a stored payload to execute when a user visits the team page.
 
 ---
 
 ## 01 — Reconnaissance
 
-The investigation began with the profile page:
+The investigation began on the Product Design team page:
 
 ```text
-http://localhost:8280/people/alex.rivera
+http://localhost:8280/teams/design
 ```
 
-The page includes a banner area (`.profile-hero`). The vulnerable HTML structure (`<div class="profile-hero" style="background-image: url('...')">`) is described by the official walkthrough; a raw View Source HTML snippet from my own browser was not separately captured in this session.
+The lab description and client-side JavaScript analysis identified a JSON API used to populate the team member grid. The client-side team module (`initTeam()` / `renderMemberCards()`) fetches member data from `/api/teams/<slug>/members` and renders the member cards in the browser.
 
-The banner URL comes from the stored profile field `users.banner_url`.
+The profile page `/people/alex.rivera` also displays the biography. The lab scenario stated that this page encodes it correctly, so the focus was on how the team page renders the biography from the JSON API.
 
 ---
 
 ## 02 — Rendering Analysis
 
-### Server-side validation
+### JavaScript source review
 
-The lab description states the server validates the banner URL with `new URL()` and requires `protocol === "https:"`. That validation rejects non-https URLs but does not reject characters like `"` or `'` inside the URL path.
+The client-side team module was reviewed, including `renderMemberCards()`, `initTeam()`, the `h()` DOM helper, and `compileTemplate()`.
 
-### Client-side renderer (safe for this HTML breakout)
+The reviewed implementation appeared to handle biography strings as text nodes. However, this did not conclusively explain the observed JavaScript execution. JavaScript analysis was therefore performed but did not conclusively identify the vulnerable operation.
 
-The profile module contains:
+### Observed rendering
 
-```js
-function renderBanner(container, person) {
-  let placeholder = container.querySelector(".profile-hero");
-  if (!placeholder || !person.bannerUrl) return;
-  let url;
-  try {
-    url = new URL(person.bannerUrl);
-  } catch {
-    return;
-  }
-  if (url.protocol !== "https:") return;
-  let hero = h("div", { class: "profile-hero" });
-  hero.style.backgroundImage = `url("${url.href.replace(/["\\\n\r]/g, (c) => encodeURIComponent(c))}")`, placeholder.replaceWith(hero);
-}
-```
+During testing, a payload placed in the profile biography field was reflected into the team page's member grid when the page rendered the member cards from the JSON API. The browser interpreted the biography content as active HTML, resulting in JavaScript execution.
 
-This client path assigns the value through the `backgroundImage` CSSOM property (not by parsing raw HTML) and uses `url.href` plus escaping of quote/backslash/newline characters. That makes it safe against the investigated HTML attribute breakout. It should not be treated as a universal guarantee against all possible injection classes.
+The exact client-side sink (function/line) responsible for inserting the biography unsafely into the team grid was not conclusively identified from the reviewed source. Based on observed runtime behavior, the team grid rendering inserts the biography into the DOM as HTML rather than as plain text, but the specific operation was not confirmed.
 
-### Server-rendered placeholder (vulnerable)
-
-The initial server-rendered `.profile-hero` embeds the raw banner URL into a double-quoted `style` attribute that itself contains single-quoted CSS `url('...')`. A `"` in the raw URL closes the `style="..."` attribute, allowing HTML attribute injection.
-
-The exact server-side template/function was not retrieved; the structure is described by the walkthrough.
+By contrast, the lab scenario described the profile page `/people/<handle>` as encoding the biography correctly. That behavior was described by the lab scenario; the same biography was not independently re-tested on the profile page to confirm non-execution.
 
 ---
 
 ## 03 — Source-to-Sink Analysis
 
+The data flow is:
+
 ```text
-Attacker sets profile banner URL to a crafted https:// URL
+Attacker sets a profile "About me" / bio payload
              |
              v
-Server validates new URL(url).protocol === "https:"
+Biography persisted on the user record
              |
              v
-Raw URL stored and embedded in server-rendered .profile-hero style attribute
+Victim visits /teams/<slug> (e.g. /teams/design)
              |
              v
-Victim opens /people/<handle>
+Client fetches /api/teams/<slug>/members (JSON)
              |
              v
-Browser parses the crafted URL in style="background-image: url('...')"
+Client-side team grid rendering inserts bio as HTML
              |
              v
-Double quote closes style attribute and injects <img onerror=...>
+Browser parses the bio as active markup
              |
              v
-JavaScript executes in the victim's browser
+JavaScript executes in the viewer's session
 ```
 
 ### Data Flow Summary
 
 | Component | Observation |
 |---|---|
-| Input source | Profile banner URL field |
-| Validation | `new URL()` + `protocol === "https:"` (syntax/scheme only) |
-| Safe client path | `renderBanner()` uses CSSOM property + `url.href` + escaping |
-| Vulnerable path | Server-rendered `.profile-hero` style attribute with raw URL (per walkthrough) |
-| Result | Stored HTML attribute breakout leading to JavaScript execution |
+| Input source | Profile "About me" / bio field |
+| Storage | Persisted on the user record |
+| Safe context | Server-rendered profile page (per lab scenario; not independently re-tested) |
+| Delivery | JSON API identified from lab description and JS analysis |
+| Rendering | Client-side member grid on `/teams/<slug>` |
+| Security weakness | Bio rendered as HTML in team grid (observed at runtime) |
+| Sink identification | Not conclusively identified from source; inferred from runtime behavior |
+| Result | Stored JavaScript execution when the team page is viewed |
 
 ---
 
 ## 04 — Exploitation Validation
 
-### Official Reference Payload
+### Proof of Concept
 
-The official walkthrough reference payload for this lab is:
+A payload placed in the profile "About me" / bio field led to JavaScript execution when visiting `/teams/design`. *(The exact submitted payload string was not explicitly recorded; the screenshot shows the alert displayed `1`.)*
 
-```text
-https://images.example/a.png');"><img src=x onerror=alert(document.domain)>
-```
-
-This URL passes `new URL()` and `https:` protocol validation. When embedded into the server-rendered placeholder, the `"` closes the `style` attribute, and the injected `<img>` element is parsed into the DOM.
-
-*(This is the official reference payload. The exact payload string I submitted during my own successful run was not separately recorded; the lab was completed using a payload consistent with the walkthrough technique.)*
-
-Opening `/people/alex.rivera` caused the injected `<img>` to fail to load and fire `onerror`.
-
-The resulting alert displayed:
+When visiting `/teams/design`, JavaScript execution was observed during the rendering of the stored biography. The resulting browser alert displayed:
 
 ```text
-localhost
+1
 ```
 
-![Confirmed stored XSS execution in profile banner](../assets/stored-xss/01-profile-banner-alert.png)
+This confirmed execution in the team page context.
+
+![Confirmed stored XSS execution on team page](../assets/stored-xss/01-team-page-bio-alert.png)
 
 ### Victim Validation
 
-I manually logged in as Priya Shah and opened `/people/alex.rivera`. The injected payload executed in her browser session, and the lab exercise was marked as completed.
+I manually logged in as Priya Shah and visited `/teams/design`. The team page rendered the Product Design people grid from the JSON API, and the stored payload in the biography executed in her browser session. The lab exercise was successfully completed.
 
-![Successful victim validation](../assets/stored-xss/02-profile-banner-solved.png)
+![Successful victim validation](../assets/stored-xss/02-team-page-bio-solved.png)
 
 ### Validation Results
 
 | Test | Result |
 |---|---|
-| Banner URL accepted by server validation (`https:` required) | Confirmed |
-| Server-rendered `.profile-hero` structure | Described by official walkthrough; not separately captured via View Source |
-| Double quote closes `style` attribute and injects `<img>` | Per walkthrough technique |
-| JavaScript execution on profile page | Confirmed |
+| Payload persisted in profile bio | Confirmed |
+| Profile page encodes bio safely | Described by lab scenario (not independently re-tested) |
+| JSON API identified for team members | From lab description and JS analysis |
+| Team page grid renders bio as HTML | Confirmed (via runtime execution) |
+| JavaScript execution on `/teams/design` | Confirmed |
 | Victim validation (manual login as Priya Shah) | Successful |
 | Lab completion | Confirmed |
-| Exact server-side template code | Not retrieved |
-| Client-side `renderBanner()` safety against this HTML breakout | Confirmed from pasted source |
+| Exact client-side sink function | Not conclusively identified |
 
 ---
 
 ## 05 — Root Cause Analysis
 
-The root cause is **output context mismatch**: the application validates the banner URL as a URL (syntax + `https:` scheme), but then embeds the raw string into an HTML attribute (`style="..."`) that itself contains a nested CSS `url('...')` context, without context-appropriate encoding for either layer.
+The root cause is **inconsistent output encoding across rendering paths**: the same stored biography value is encoded safely on the server-rendered profile page (as described by the lab scenario), but rendered unsafely as HTML when the team page builds its member grid from the JSON API.
 
-URL validation checks that the value is a syntactically valid `https:` URL. It does not prevent a double quote (`"`) in the URL path from closing the `style="..."` HTML attribute. Characters such as single quote (`'`), parentheses, and semicolon relate to the nested CSS `url('...')` context rather than the HTML attribute boundary.
+The application treats the biography as plain text in one view and as HTML in another. The unsafe client-side rendering path allows stored markup to execute.
 
-The client-side renderer `renderBanner()` handles the value safely against this HTML breakout (assigning via CSSOM property and using `url.href`), but the initial server-rendered `.profile-hero` placeholder does not, and the browser parses that placeholder before/while the client code runs.
+### Why This Is Stored DOM-Based XSS
+
+| Characteristic | Observation |
+|---|---|
+| Input location | Profile biography field |
+| Persistence | Stored on the user record |
+| Delivery | JSON API (`/api/teams/<slug>/members`) |
+| Vulnerable operation | Client-side insertion of bio as HTML (observed at runtime) |
+| Execution environment | Viewer's browser (team page) |
+| Result | Stored JavaScript execution on team page view |
+
+The vulnerability has both stored and DOM-based characteristics: the payload is persisted server-side and rendered unsafely on the client via a JSON API.
 
 ---
 
 ## 06 — Security Impact
 
-The vulnerability allows attacker-controlled JavaScript to execute within the NexaConnect application context when any user views the affected profile page.
+The vulnerability allows attacker-controlled JavaScript to execute within the NexaConnect application context when any user visits the affected team page.
 
 ### Demonstrated Impact
 
-- Stored profile banner URL rendered unsafely in a server-rendered HTML attribute.
-- JavaScript execution in the profile page's browser context.
+- Stored payload persisted in the profile biography.
+- JavaScript execution in the viewer's browser session on `/teams/design`.
 - Cross-user execution confirmed by manually logging in as Priya Shah.
-- No crafted link needed beyond visiting the profile page.
 
 ### Potential Impact
 
 Depending on the viewer's privileges and the application's security controls, successful exploitation could potentially result in:
 
+- Any user visiting the affected team page is affected without needing to interact with a crafted link.
 - Unauthorized access to information available within the viewer's browser session.
 - Unauthorized actions within the viewer's authenticated session.
 - Modification of application content displayed to the viewer.
 - Manipulation of the application interface.
-- Abuse of profile pages to target other users who view the profile.
 
 These additional consequences were not independently demonstrated during testing.
 
@@ -198,7 +185,7 @@ These additional consequences were not independently demonstrated during testing
 
 **High — Qualitative**
 
-The stored payload executes when any user views the affected profile page, without needing to interact with a crafted link. Execution and victim validation were confirmed. Further consequences, including account takeover or unauthorized data modification, were not independently demonstrated.
+The stored payload executes when a user views the affected team page, without requiring a crafted link. Execution and cross-user validation were confirmed. Further consequences, including account takeover or unauthorized data modification, were not independently demonstrated.
 
 No numeric CVSS score has been assigned.
 
@@ -206,30 +193,30 @@ No numeric CVSS score has been assigned.
 
 ## 07 — Remediation
 
-### Encode for the HTML Attribute Context
+### Render the Biography as Plain Text in the Team Grid
 
-The server-rendered `.profile-hero` `style` attribute must HTML-attribute-encode the banner URL so that `"`, `'`, `<`, `>`, and `&` cannot break out of the HTML attribute boundary.
+The team page member grid should render the biography using text-based DOM APIs (e.g., `textContent`) rather than inserting it as HTML.
 
-### Encode for the Nested CSS Context
+### Consistent Encoding Across All Views
 
-Because the URL is placed inside `url('...')` within the `style` attribute, CSS escaping (or a proper CSSOM assignment) is also required to prevent breaking out of the CSS `url()` context. HTML attribute encoding and CSS escaping are separate requirements for the two nested contexts.
+The application encoded the biography safely on the profile page but not on the team page. Apply context-appropriate output encoding consistently across every rendering path that displays the biography, including server-rendered pages, JSON-API-driven client views, exports, and notifications.
 
-### Avoid Inline Style Attributes for User-Controlled URLs
+### Sanitize If Rich Formatting Is Required
 
-Prefer setting the banner via CSSOM/DOM APIs in client-side code (as `renderBanner()` does), or serve the banner URL through a validated, encoded mechanism that avoids raw HTML string concatenation.
+If the biography is intended to support formatting, sanitize it with a maintained HTML sanitizer (e.g., DOMPurify) using a strict allowlist before rendering. Plain-text rendering is preferred for plain biography fields.
 
 ### Defense in Depth
 
-- Apply a restrictive Content Security Policy (`script-src 'self'` without `'unsafe-inline'`) to reduce the likelihood of injected event-handler JavaScript executing.
+- Apply a restrictive Content Security Policy (`script-src 'self'` without `'unsafe-inline'`) to reduce the likelihood of injected JavaScript executing.
 - Consider Trusted Types where supported to restrict unsafe assignments to HTML-parsing sinks.
 
 ### Regression Testing
 
 After remediation, verify that:
-- Normal `https://` banner URLs still render correctly.
-- URLs containing quotes, angle brackets, or parentheses are safely encoded or rejected.
-- Previously successful payloads no longer execute on `/people/<handle>`.
-- The client-side `renderBanner()` path remains safe.
+- Normal biographies render correctly on both profile and team pages.
+- Special characters in biographies are displayed as text.
+- Previously successful payloads no longer execute on `/teams/design`.
+- All views that display biography data handle it safely.
 
 The proposed remediation has not been applied to or independently retested against the lab application.
 
@@ -237,21 +224,20 @@ The proposed remediation has not been applied to or independently retested again
 
 ## 08 — Key Takeaway
 
-This lab demonstrated that input validation alone is not an XSS defence.
+This lab demonstrated that encoding a stored value safely in one view does not protect another view that renders the same data.
 
-`new URL()` + `protocol === "https:"` validates that the value is an `https:` URL, but does not make the raw string safe to embed in an HTML attribute. The server-rendered `.profile-hero` placeholder embedded the raw URL into `style="background-image: url('...')"`, allowing a `"` to break out of the attribute and inject an `<img onerror>` element.
+The biography was safely encoded on the server-rendered profile page but rendered unsafely on the team page, where the data was delivered via a JSON API and inserted into the DOM client-side.
 
-A second lesson: the same value can be handled safely in one rendering path (`renderBanner()` via CSSOM property + escaped `url.href`) and unsafely in another (server-rendered placeholder). Context-appropriate encoding must be applied consistently to every rendering path.
+A secondary takeaway is methodological: JavaScript source review showed a path that appeared to treat the bio as text, yet runtime execution was confirmed — highlighting the importance of distinguishing observed runtime behavior from what static review alone suggests.
 
 ---
 
 ## References
 
 - [CWE-79 — Improper Neutralization of Input During Web Page Generation](https://cwe.mitre.org/data/definitions/79.html)
-- [OWASP — Cross-Site Scripting Prevention Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Cross_Site_Scripting_Prevention_Cheat_Sheet.html)
+- [OWASP — DOM-Based XSS Prevention Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/DOM_based_XSS_Prevention_Cheat_Sheet.html)
 - [OWASP — Stored Cross-Site Scripting](https://owasp.org/www-community/attacks/xss/)
-- [MDN — URL](https://developer.mozilla.org/en-US/docs/Web/API/URL)
-- [MDN — encodeURIComponent](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/encodeURIComponent)
+- [MDN — Node.textContent](https://developer.mozilla.org/en-US/docs/Web/API/Node/textContent)
 
 ---
 
