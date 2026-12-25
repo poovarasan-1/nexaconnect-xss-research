@@ -50,7 +50,7 @@ The input was reflected in three locations:
 The third reflection was particularly interesting because the input appeared inside a quoted HTML attribute rather than ordinary HTML text.
 
 ---
-![Search input reflection](../assets/reflected-xss/01-search-input-reflection.png)
+
 
 ## 02 — Mapping the Reflection Contexts
 
