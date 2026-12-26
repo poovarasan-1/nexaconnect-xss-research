@@ -15,7 +15,7 @@
 | Sink | Agent Console quick-search link (`#ticket-reference`) |
 | CWE | CWE-79 |
 | Severity | High (Qualitative) |
-| Tools | Browser DevTools, console `fetch()`/`URLSearchParams`, Caido (intercepting proxy), lab victim simulation |
+| Tools | Browser DevTools, console `fetch()`/`URLSearchParams`, Caido (intercepting proxy), manual victim login as Marcus Oyelaran |
 | Status | Confirmed |
 
 ## Overview
@@ -139,63 +139,52 @@ The Caido workflow was:
 4. In the intercepted request body (`application/x-www-form-urlencoded`), modify the `reference` parameter to the crafted payload.
 5. Forward the modified request to the server.
 
-A Caido screenshot from one of the test requests showed a `302` redirect to `/login?next=%2Fsupport%2Ftickets` — that particular forwarded request was redirected to login (session state at that moment) and does not by itself demonstrate payload persistence. Other requests created tickets with the crafted reference, as confirmed by the tickets later appearing in the Agent Console.
+The Caido Intercept screenshot below shows the intercepted `POST /support/tickets` request with the modified `reference` parameter containing the XSS payload (`"><img src=x onerror=alert(document.domain)>`), ready to be forwarded.
+
+![Caido Intercept — modified reference parameter with XSS payload](../assets/stored-xss/03-support-agent-console-caido.png)
 
 ### Proof of Concept
 
 **Payload used (stored in `reference`):**
 
 ```text
-INV-123"><img src=x onerror=alert(document.domain)>
+"><img src=x onerror=alert(document.domain)>
 ```
 
-**Example form-encoded request body (as used in direct POST / proxy-modified request):**
+**Example form-encoded request body (as used in the Caido-intercepted request):**
 
 ```text
-_csrf=<token>&subject=t&category=General&priority=normal&reference=INV-123%22%3E%3Cimg+src%3Dx+onerror%3Dalert%28document.domain%29%3E&description=d
+_csrf=<token>&subject=new+test&category=IT+%26+access&priority=normal&reference=%22%3E%3Cimg+src%3Dx+onerror%3Dalert%28document.domain%29%3E&description=xss+test
 ```
 
-Multiple test tickets were created during iteration. The exact request that created the final successful ticket was not conclusively linked to a single captured request body; however, tickets with crafted references were created and subsequently viewed in the Agent Console.
+The ticket `NC-4821` ("new test") was created with the crafted reference.
 
 ### Execution Results
 
-Both screenshots observed during testing showed the alert dialog displaying the NexaConnect origin (`localhost`), confirming `alert(document.domain)` executed.
-
-| Evidence | NC-4833 | NC-4835 |
-|---|---|---|
-| Victim | Marcus Oyelaran | Marcus Oyelaran |
-| Screenshot alert | `localhost` (`alert(document.domain)`) | `localhost` (`alert(document.domain)`) |
-| Automated victim log | Reported `alert("nexaconnect")` | — |
-| Result | Successful | Successful |
-
-- **NC-4833:** Opening `/support/console/NC-4833` as Marcus Oyelaran executed `alert(document.domain)` — the screenshot shows `localhost:8280 says localhost`. The platform's automated victim log recorded the same execution as `alert("nexaconnect")` on `/support/console/NC-4833`.
-- **NC-4835:** A later ticket created during the same testing also executed `alert(document.domain)` — screenshot shows `localhost:8280 says localhost`.
-
-Both observations confirm JavaScript execution in the support agent's browser session.
+Opening `/support/console/NC-4821` as Marcus Oyelaran (Support Team Lead) executed `alert(document.domain)` in the Agent Console. The screenshot shows the alert dialog `localhost:8280 says localhost` and the Reference field in the Customer panel displaying the mutated link text (`">`).
 
 ![Confirmed stored XSS execution in Agent Console](../assets/stored-xss/01-support-agent-console-alert.png)
 
 ### Victim Validation
 
-The lab victim simulation signed in as Marcus Oyelaran (Support Team Lead), opened the Agent Console, and clicked the ticket entry. JavaScript execution was confirmed in his session, and the lab platform marked the exercise as completed.
+I manually logged in as Marcus Oyelaran (Support Team Lead) and opened `/support/console/NC-4821`. JavaScript execution was confirmed in his browser session, and the lab exercise was marked as completed.
 
-![Successful victim validation](../assets/stored-xss/02-support-agent-console-solved.png)
+![Successful victim validation — lab solved banner](../assets/stored-xss/02-support-agent-console-solved.png)
 
 ### Validation Results
 
 | Test | Result |
 |---|---|
 | Client-side reference validation blocked normal form submit | Confirmed |
-| Direct POST bypassed client-side validation | Confirmed |
-| Caido interception modified `reference` in transit | Confirmed |
+| Direct POST / Caido interception bypassed client-side validation | Confirmed |
+| Caido Intercept screenshot shows payload in `reference` field | Confirmed |
 | `FormData` request produced HTTP 500 | Observed |
 | Incorrect fields / request format produced HTTP 400 | Observed |
 | Correct `application/x-www-form-urlencoded` request accepted when fields valid | Confirmed |
-| Payload reference persisted in ticket | Confirmed (via Agent Console rendering) |
-| Unsafe rendering in Agent Console quick-search link | Confirmed (DOM inspection) |
-| JavaScript execution in agent session (NC-4833) | Confirmed (screenshot `localhost`; automated log `nexaconnect`) |
-| JavaScript execution in agent session (NC-4835) | Confirmed (screenshot `localhost`) |
-| Victim validation (Marcus Oyelaran) | Successful |
+| Payload reference persisted in ticket `NC-4821` | Confirmed (via Agent Console rendering) |
+| Unsafe rendering in Agent Console quick-search link | Confirmed (DOM inspection + screenshot) |
+| JavaScript execution in agent session | Confirmed (`localhost` alert screenshot) |
+| Victim validation (manual login as Marcus Oyelaran) | Successful |
 | Lab completion | Confirmed |
 
 ---
@@ -230,10 +219,10 @@ The vulnerability allows attacker-controlled JavaScript to execute within the Ne
 
 ### Demonstrated Impact
 
-- Stored payload persisted via the ticket `reference` field.
+- Stored payload persisted via the ticket `reference` field (ticket `NC-4821`).
 - Unsafe rendering of the stored reference in the Agent Console quick-search link.
-- JavaScript execution in the support agent's browser session (confirmed via screenshots for NC-4833 and NC-4835 showing `localhost`, and automated victim log for NC-4833).
-- Successful cross-user execution in a privileged internal view.
+- JavaScript execution in the support agent's browser session (confirmed via screenshot showing `localhost:8280 says localhost`).
+- Cross-user execution confirmed by manually logging in as Marcus Oyelaran.
 
 ### Potential Impact
 
